@@ -1,0 +1,767 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Traducteur Audio Instantané (ES-CO ↔ FR) — v3</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --es-color: #f59e0b;
+      --es-dark: #d97706;
+      --fr-color: #3b82f6;
+      --fr-dark: #2563eb;
+      --danger: #ef4444;
+      --success: #10b981;
+      --border: #334155;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+
+    body {
+      background-color: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      padding: 16px;
+      gap: 14px;
+    }
+
+    header {
+      text-align: center;
+      padding-bottom: 2px;
+    }
+
+    header h1 {
+      font-size: 1.25rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    header p {
+      font-size: 0.82rem;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+
+    .controls {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+
+    .talk-btn {
+      border: none;
+      border-radius: 16px;
+      padding: 20px 14px;
+      font-size: 1.05rem;
+      font-weight: 700;
+      color: #fff;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: transform 0.1s ease, filter 0.2s ease, box-shadow 0.2s ease;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .talk-btn:active {
+      transform: scale(0.97);
+    }
+
+    .talk-btn.es {
+      background: linear-gradient(135deg, var(--es-color), var(--es-dark));
+    }
+
+    .talk-btn.fr {
+      background: linear-gradient(135deg, var(--fr-color), var(--fr-dark));
+    }
+
+    .talk-btn.listening {
+      background: linear-gradient(135deg, var(--danger), #b91c1c);
+      animation: pulse 1.2s infinite;
+    }
+
+    .talk-btn span.sub {
+      font-size: 0.76rem;
+      font-weight: 500;
+      opacity: 0.92;
+    }
+
+    @keyframes pulse {
+      0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.6); }
+      70% { box-shadow: 0 0 0 12px rgba(239, 68, 68, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
+    }
+
+    .status-bar {
+      background-color: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 0.85rem;
+      color: var(--muted);
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .status-bar .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background-color: #64748b;
+      display: inline-block;
+      margin-right: 8px;
+    }
+
+    .status-bar.active .dot {
+      background-color: var(--success);
+      box-shadow: 0 0 8px var(--success);
+    }
+
+    .status-bar.listening .dot {
+      background-color: var(--danger);
+      box-shadow: 0 0 8px var(--danger);
+    }
+
+    .toggles {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .toggles label {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      font-size: 0.8rem;
+      color: var(--text);
+    }
+
+    .speed-row {
+      background-color: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 0.82rem;
+    }
+
+    .speed-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    select {
+      background-color: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 4px 8px;
+      font-size: 0.8rem;
+      outline: none;
+    }
+
+    .live-box {
+      background-color: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .live-label {
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      font-weight: 600;
+      display: flex;
+      justify-content: space-between;
+    }
+
+    .live-original {
+      font-size: 1rem;
+      color: #cbd5e1;
+      min-height: 22px;
+    }
+
+    .live-translated {
+      font-size: 1.3rem;
+      font-weight: 700;
+      color: #ffffff;
+      min-height: 28px;
+      border-top: 1px solid var(--border);
+      padding-top: 8px;
+    }
+
+    .manual-input {
+      display: flex;
+      gap: 8px;
+    }
+
+    .manual-input input {
+      flex: 1;
+      background-color: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      color: #fff;
+      font-size: 0.92rem;
+      outline: none;
+    }
+
+    .manual-input input:focus {
+      border-color: var(--fr-color);
+    }
+
+    .toolbar {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .toolbar-left {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+
+    button.small-btn {
+      background-color: var(--card);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 11px;
+      font-size: 0.78rem;
+      cursor: pointer;
+    }
+
+    button.small-btn:hover {
+      background-color: #334155;
+    }
+
+    button.small-btn.test-btn {
+      border-color: var(--success);
+      color: #6ee7b7;
+    }
+
+    .history {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      overflow-y: auto;
+      padding-bottom: 12px;
+    }
+
+    .msg {
+      background-color: var(--card);
+      border-radius: 14px;
+      padding: 12px 14px;
+      border-left: 4px solid var(--border);
+    }
+
+    .msg.es-to-fr {
+      border-left-color: var(--es-color);
+    }
+
+    .msg.fr-to-es {
+      border-left-color: var(--fr-color);
+    }
+
+    .msg .meta {
+      font-size: 0.72rem;
+      color: var(--muted);
+      margin-bottom: 4px;
+      display: flex;
+      justify-content: space-between;
+    }
+
+    .msg .orig {
+      font-size: 0.88rem;
+      color: #cbd5e1;
+      margin-bottom: 4px;
+    }
+
+    .msg .trans {
+      font-size: 1.02rem;
+      font-weight: 600;
+      color: #fff;
+    }
+
+    .replay-btn {
+      background: transparent;
+      border: none;
+      color: #94a3b8;
+      cursor: pointer;
+      font-size: 0.82rem;
+    }
+
+    .replay-btn:hover {
+      color: #fff;
+    }
+
+    .notice {
+      background-color: rgba(239, 68, 68, 0.15);
+      border: 1px solid rgba(239, 68, 68, 0.4);
+      color: #fecaca;
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 0.82rem;
+      display: none;
+    }
+  </style>
+</head>
+<body>
+
+  <header>
+    <h1>Traducteur Audio Instantané 🇨🇴 ↔ 🇫🇷</h1>
+    <p>Traduction dans tes oreilles <strong>pendant qu'il parle</strong> (sans attendre la fin de sa phrase).</p>
+  </header>
+
+  <div id="browserNotice" class="notice"></div>
+
+  <div class="controls">
+    <button id="btnEs" class="talk-btn es" onclick="toggleListening('es')">
+      <span>🇨🇴 Il parle</span>
+      <span class="sub">Espagnol → Oreilles (FR)</span>
+    </button>
+    <button id="btnFr" class="talk-btn fr" onclick="toggleListening('fr')">
+      <span>🇫🇷 Je parle</span>
+      <span class="sub">Français → Espagnol</span>
+    </button>
+  </div>
+
+  <div id="statusBar" class="status-bar">
+    <div><span class="dot"></span><span id="statusText">Prêt</span></div>
+    <div class="toggles">
+      <label title="Traduit et lit chaque petit groupe de mots en direct sans attendre la fin de la phrase">
+        <input type="checkbox" id="instantMode" checked>
+        <strong>Mode instantané</strong>
+      </label>
+      <label>
+        <input type="checkbox" id="autoSpeak" checked>
+        Audio oreilles
+      </label>
+    </div>
+  </div>
+
+  <div class="speed-row">
+    <div class="speed-group">
+      <span>Réactivité :</span>
+      <select id="chunkSize">
+        <option value="5">Très rapide (tous les 5 mots)</option>
+        <option value="7" selected>Équilibré (tous les 7 mots)</option>
+        <option value="10">Naturel (tous les 10 mots)</option>
+      </select>
+    </div>
+    <div class="speed-group">
+      <span>Vitesse voix :</span>
+      <select id="speechRate">
+        <option value="1.0">Normale (1x)</option>
+        <option value="1.15" selected>Fluide (1.15x)</option>
+        <option value="1.3">Rapide (1.3x)</option>
+      </select>
+    </div>
+  </div>
+
+  <div class="live-box">
+    <div class="live-label">
+      <span>En direct</span>
+      <span id="chunkInfo"></span>
+    </div>
+    <div id="liveOriginal" class="live-original">…</div>
+    <div id="liveTranslated" class="live-translated">…</div>
+  </div>
+
+  <div class="manual-input">
+    <input type="text" id="textInput" placeholder="Ou écris une phrase ici…">
+    <button class="small-btn" onclick="translateManual('es')" title="Traduire de l'espagnol vers le français">ES→FR</button>
+    <button class="small-btn" onclick="translateManual('fr')" title="Traduire du français vers l'espagnol">FR→ES</button>
+  </div>
+
+  <div class="toolbar">
+    <div class="toolbar-left">
+      <button class="small-btn test-btn" onclick="testAudio()">🎧 Tester mes écouteurs</button>
+      <button class="small-btn" onclick="replayLast()">🔊 Réécouter</button>
+      <button class="small-btn" onclick="stopSpeaking()">⏹ Stop audio</button>
+    </div>
+    <button class="small-btn" onclick="clearHistory()">Effacer</button>
+  </div>
+
+  <div id="history" class="history"></div>
+
+  <script>
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    let recognition = null;
+    let isListening = false;
+    let userStopped = false;
+    let currentDirection = null;
+    let lastSpokenText = '';
+    let lastSpokenLang = 'fr-FR';
+    let restartTimeout = null;
+
+    // Gestion du découpage instantané (streaming par paquets de mots)
+    let spokenWordCount = 0;
+    let currentSegmentIndex = 0;
+    let silenceFlushTimer = null;
+    let audioUnlocked = false;
+
+    const btnEs = document.getElementById('btnEs');
+    const btnFr = document.getElementById('btnFr');
+    const statusBar = document.getElementById('statusBar');
+    const statusText = document.getElementById('statusText');
+    const liveOriginal = document.getElementById('liveOriginal');
+    const liveTranslated = document.getElementById('liveTranslated');
+    const chunkInfo = document.getElementById('chunkInfo');
+    const historyEl = document.getElementById('history');
+    const autoSpeakEl = document.getElementById('autoSpeak');
+    const instantModeEl = document.getElementById('instantMode');
+    const chunkSizeEl = document.getElementById('chunkSize');
+    const speechRateEl = document.getElementById('speechRate');
+    const browserNotice = document.getElementById('browserNotice');
+
+    if (!SpeechRecognition) {
+      browserNotice.style.display = 'block';
+      browserNotice.textContent = "La reconnaissance vocale n'est pas supportée par ce navigateur. Utilise Chrome / Edge sur PC ou Safari sur iPhone.";
+    }
+
+    // Débloque l'audio sur iPhone / Safari au premier clic
+    function unlockAudio() {
+      if (audioUnlocked || !('speechSynthesis' in window)) return;
+      try {
+        const silent = new SpeechSynthesisUtterance('');
+        silent.volume = 0;
+        window.speechSynthesis.speak(silent);
+        audioUnlocked = true;
+      } catch (e) {}
+    }
+
+    function testAudio() {
+      unlockAudio();
+      window.speechSynthesis.cancel();
+      speakText("Test audio réussi, la traduction fonctionnera dans tes écouteurs.", "fr-FR");
+      setStatus("Test audio envoyé dans tes écouteurs", "active");
+    }
+
+    function setStatus(text, mode = '') {
+      statusText.textContent = text;
+      statusBar.className = 'status-bar ' + mode;
+    }
+
+    function resetButtons() {
+      btnEs.classList.remove('listening');
+      btnFr.classList.remove('listening');
+      btnEs.innerHTML = '<span>🇨🇴 Il parle</span><span class="sub">Espagnol → Oreilles (FR)</span>';
+      btnFr.innerHTML = '<span>🇫🇷 Je parle</span><span class="sub">Français → Espagnol</span>';
+    }
+
+    function updateActiveButton(dir) {
+      resetButtons();
+      if (dir === 'es') {
+        btnEs.classList.add('listening');
+        btnEs.innerHTML = '<span>⏹ Stop</span><span class="sub">Écoute instantanée (ES)…</span>';
+        setStatus('Écoute instantanée active (espagnol de Colombie)…', 'listening');
+      } else {
+        btnFr.classList.add('listening');
+        btnFr.innerHTML = '<span>⏹ Stop</span><span class="sub">Écoute instantanée (FR)…</span>';
+        setStatus('Écoute instantanée active (français)…', 'listening');
+      }
+    }
+
+    function toggleListening(dir) {
+      unlockAudio();
+      if (!SpeechRecognition) {
+        alert("Utilise Google Chrome ou Edge sur PC, ou Safari sur iPhone pour le micro.");
+        return;
+      }
+
+      if (isListening && currentDirection === dir) {
+        stopListening();
+        return;
+      }
+
+      if (isListening) {
+        stopListening();
+        setTimeout(() => startListening(dir), 200);
+        return;
+      }
+
+      startListening(dir);
+    }
+
+    function startListening(dir) {
+      userStopped = false;
+      currentDirection = dir;
+      spokenWordCount = 0;
+      currentSegmentIndex = -1;
+      if (restartTimeout) clearTimeout(restartTimeout);
+      if (silenceFlushTimer) clearTimeout(silenceFlushTimer);
+
+      recognition = new SpeechRecognition();
+      recognition.lang = dir === 'es' ? 'es-CO' : 'fr-FR';
+      recognition.interimResults = true;
+      recognition.maxAlternatives = 1;
+      recognition.continuous = true;
+
+      recognition.onstart = () => {
+        isListening = true;
+        updateActiveButton(dir);
+      };
+
+      recognition.onresult = (event) => {
+        const minWords = parseInt(chunkSizeEl.value, 10) || 7;
+
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const result = event.results[i];
+          const transcript = result[0].transcript.trim();
+
+          if (i !== currentSegmentIndex) {
+            currentSegmentIndex = i;
+            spokenWordCount = 0;
+          }
+
+          if (!transcript) continue;
+          const words = transcript.split(/\s+/);
+          liveOriginal.textContent = transcript;
+
+          if (result.isFinal) {
+            if (silenceFlushTimer) clearTimeout(silenceFlushTimer);
+            const remainingWords = words.slice(spokenWordCount);
+            if (remainingWords.length > 0) {
+              const chunk = remainingWords.join(' ');
+              spokenWordCount = words.length;
+              processTranslation(chunk, dir, true);
+            }
+          } else if (instantModeEl.checked) {
+            const newWordsCount = words.length - spokenWordCount;
+            if (newWordsCount >= minWords) {
+              const chunkWords = words.slice(spokenWordCount, spokenWordCount + minWords);
+              spokenWordCount += chunkWords.length;
+              const chunk = chunkWords.join(' ');
+              chunkInfo.textContent = 'Envoi instantané (' + chunkWords.length + ' mots)';
+              processTranslation(chunk, dir, false);
+            }
+
+            if (silenceFlushTimer) clearTimeout(silenceFlushTimer);
+            silenceFlushTimer = setTimeout(() => {
+              const pendingWords = words.slice(spokenWordCount);
+              if (pendingWords.length >= 2) {
+                spokenWordCount = words.length;
+                const chunk = pendingWords.join(' ');
+                chunkInfo.textContent = 'Pause détectée';
+                processTranslation(chunk, dir, false);
+              }
+            }, 1100);
+          }
+        }
+      };
+
+      recognition.onerror = (event) => {
+        console.warn('Speech error:', event.error);
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+          userStopped = true;
+          isListening = false;
+          resetButtons();
+          setStatus('Accès au micro refusé. Autorise le micro dans le navigateur.');
+        }
+      };
+
+      recognition.onend = () => {
+        if (!userStopped) {
+          restartTimeout = setTimeout(() => {
+            if (!userStopped) {
+              try {
+                spokenWordCount = 0;
+                currentSegmentIndex = -1;
+                recognition.start();
+              } catch (e) {
+                console.warn('Restart skipped:', e);
+              }
+            }
+          }, 120);
+        } else {
+          isListening = false;
+          resetButtons();
+          setStatus('Prêt');
+        }
+      };
+
+      try {
+        recognition.start();
+      } catch (e) {
+        console.error(e);
+        setStatus('Impossible de démarrer le micro.');
+      }
+    }
+
+    function stopListening() {
+      userStopped = true;
+      if (restartTimeout) clearTimeout(restartTimeout);
+      if (silenceFlushTimer) clearTimeout(silenceFlushTimer);
+      if (recognition) {
+        try {
+          recognition.stop();
+        } catch (e) {}
+      }
+      isListening = false;
+      resetButtons();
+      setStatus('Prêt');
+      chunkInfo.textContent = '';
+    }
+
+    async function translateManual(dir) {
+      unlockAudio();
+      const input = document.getElementById('textInput');
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = '';
+      liveOriginal.textContent = text;
+      await processTranslation(text, dir, true);
+    }
+
+    async function processTranslation(text, dir, isFinalChunk) {
+      const sourceLang = dir === 'es' ? 'es' : 'fr';
+      const targetLang = dir === 'es' ? 'fr' : 'es';
+      const speechLang = dir === 'es' ? 'fr-FR' : 'es-CO';
+
+      try {
+        const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${sourceLang}|${targetLang}`;
+        const res = await fetch(url);
+        const data = await res.json();
+
+        let translated = '';
+        if (data && data.responseData && data.responseData.translatedText) {
+          translated = data.responseData.translatedText;
+        } else {
+          throw new Error('Réponse invalide');
+        }
+
+        liveTranslated.textContent = translated;
+        lastSpokenText = translated;
+        lastSpokenLang = speechLang;
+
+        addHistoryItem(text, translated, dir, speechLang);
+
+        if (autoSpeakEl.checked) {
+          speakText(translated, speechLang);
+        }
+      } catch (err) {
+        console.error(err);
+        liveTranslated.textContent = 'Erreur réseau (vérifie ta connexion).';
+      }
+    }
+
+    function speakText(text, lang) {
+      if (!('speechSynthesis' in window)) return;
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = lang;
+      utterance.rate = parseFloat(speechRateEl.value) || 1.15;
+
+      const voices = window.speechSynthesis.getVoices();
+      const exactVoice = voices.find(v => v.lang.toLowerCase() === lang.toLowerCase());
+      const prefixVoice = voices.find(v => v.lang.toLowerCase().startsWith(lang.slice(0, 2).toLowerCase()));
+      if (exactVoice) utterance.voice = exactVoice;
+      else if (prefixVoice) utterance.voice = prefixVoice;
+
+      window.speechSynthesis.speak(utterance);
+    }
+
+    function replayLast() {
+      unlockAudio();
+      if (lastSpokenText) {
+        window.speechSynthesis.cancel();
+        speakText(lastSpokenText, lastSpokenLang);
+      }
+    }
+
+    function stopSpeaking() {
+      if ('speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    }
+
+    function addHistoryItem(orig, trans, dir, speechLang) {
+      const div = document.createElement('div');
+      div.className = 'msg ' + (dir === 'es' ? 'es-to-fr' : 'fr-to-es');
+      const time = new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      const label = dir === 'es' ? '🇨🇴 ES → FR' : '🇫🇷 FR → ES';
+
+      const meta = document.createElement('div');
+      meta.className = 'meta';
+      meta.innerHTML = `<span>${label} • ${time}</span>`;
+
+      const replayBtn = document.createElement('button');
+      replayBtn.className = 'replay-btn';
+      replayBtn.textContent = '🔊 Écouter';
+      replayBtn.onclick = () => {
+        unlockAudio();
+        window.speechSynthesis.cancel();
+        speakText(trans, speechLang);
+      };
+      meta.appendChild(replayBtn);
+
+      const origEl = document.createElement('div');
+      origEl.className = 'orig';
+      origEl.textContent = orig;
+
+      const transEl = document.createElement('div');
+      transEl.className = 'trans';
+      transEl.textContent = trans;
+
+      div.appendChild(meta);
+      div.appendChild(origEl);
+      div.appendChild(transEl);
+
+      historyEl.prepend(div);
+    }
+
+    function clearHistory() {
+      historyEl.innerHTML = '';
+      liveOriginal.textContent = '…';
+      liveTranslated.textContent = '…';
+      chunkInfo.textContent = '';
+    }
+
+    document.getElementById('textInput').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        translateManual('fr');
+      }
+    });
+
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.onvoiceschanged = () => {
+        window.speechSynthesis.getVoices();
+      };
+    }
+  </script>
+</body>
+</html>
