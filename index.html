@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>Traducteur Audio Instantané (ES-CO ↔ FR) — v3</title>
+  <title>Traducteur Audio Instantané (ES-CO ↔ FR) — v4</title>
   <style>
     :root {
       --bg: #0f172a;
@@ -344,7 +344,7 @@
 
   <header>
     <h1>Traducteur Audio Instantané 🇨🇴 ↔ 🇫🇷</h1>
-    <p>Traduction dans tes oreilles <strong>pendant qu'il parle</strong> (sans attendre la fin de sa phrase).</p>
+    <p>v4 anti-boucle : déduplication stricte + file audio sans répétition.</p>
   </header>
 
   <div id="browserNotice" class="notice"></div>
@@ -363,9 +363,9 @@
   <div id="statusBar" class="status-bar">
     <div><span class="dot"></span><span id="statusText">Prêt</span></div>
     <div class="toggles">
-      <label title="Traduit et lit chaque petit groupe de mots en direct sans attendre la fin de la phrase">
-        <input type="checkbox" id="instantMode" checked>
-        <strong>Mode instantané</strong>
+      <label title="Traduit uniquement à la fin de chaque phrase ou après une vraie pause">
+        <input type="checkbox" id="instantMode">
+        Mode par paquets
       </label>
       <label>
         <input type="checkbox" id="autoSpeak" checked>
@@ -378,9 +378,9 @@
     <div class="speed-group">
       <span>Réactivité :</span>
       <select id="chunkSize">
-        <option value="5">Très rapide (tous les 5 mots)</option>
-        <option value="7" selected>Équilibré (tous les 7 mots)</option>
-        <option value="10">Naturel (tous les 10 mots)</option>
+        <option value="5">Très rapide (5 mots)</option>
+        <option value="7" selected>Équilibré (7 mots)</option>
+        <option value="10">Naturel (10 mots)</option>
       </select>
     </div>
     <div class="speed-group">
@@ -429,11 +429,16 @@
     let lastSpokenLang = 'fr-FR';
     let restartTimeout = null;
 
-    // Gestion du découpage instantané (streaming par paquets de mots)
+    // Anti-boucle & anti-doublon
     let spokenWordCount = 0;
-    let currentSegmentIndex = 0;
+    let currentSegmentIndex = -1;
     let silenceFlushTimer = null;
     let audioUnlocked = false;
+    const processedFinalIndices = new Set();
+    const recentChunks = new Map(); // normalizedText -> timestamp
+    const translationCache = new Map(); // dir + normalizedText -> translated
+    let isSpeakingQueue = false;
+    const speechQueue = [];
 
     const btnEs = document.getElementById('btnEs');
     const btnFr = document.getElementById('btnFr');
@@ -454,7 +459,32 @@
       browserNotice.textContent = "La reconnaissance vocale n'est pas supportée par ce navigateur. Utilise Chrome / Edge sur PC ou Safari sur iPhone.";
     }
 
-    // Débloque l'audio sur iPhone / Safari au premier clic
+    function normalizeText(text) {
+      return text
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[̀-ͯ]/g, '')
+        .replace(/[^\w\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+
+    function isDuplicateChunk(dir, text) {
+      const norm = dir + ':' + normalizeText(text);
+      if (!norm || norm.endsWith(':')) return true;
+      const now = Date.now();
+      const prevTime = recentChunks.get(norm);
+      if (prevTime && now - prevTime < 12000) {
+        return true;
+      }
+      recentChunks.set(norm, now);
+      if (recentChunks.size > 100) {
+        const oldestKey = recentChunks.keys().next().value;
+        recentChunks.delete(oldestKey);
+      }
+      return false;
+    }
+
     function unlockAudio() {
       if (audioUnlocked || !('speechSynthesis' in window)) return;
       try {
@@ -467,8 +497,8 @@
 
     function testAudio() {
       unlockAudio();
-      window.speechSynthesis.cancel();
-      speakText("Test audio réussi, la traduction fonctionnera dans tes écouteurs.", "fr-FR");
+      stopSpeaking();
+      enqueueSpeech("Test audio réussi, la traduction fonctionnera dans tes écouteurs.", "fr-FR");
       setStatus("Test audio envoyé dans tes écouteurs", "active");
     }
 
@@ -488,12 +518,12 @@
       resetButtons();
       if (dir === 'es') {
         btnEs.classList.add('listening');
-        btnEs.innerHTML = '<span>⏹ Stop</span><span class="sub">Écoute instantanée (ES)…</span>';
-        setStatus('Écoute instantanée active (espagnol de Colombie)…', 'listening');
+        btnEs.innerHTML = '<span>⏹ Stop</span><span class="sub">Écoute (ES)…</span>';
+        setStatus('Écoute active (espagnol de Colombie)…', 'listening');
       } else {
         btnFr.classList.add('listening');
-        btnFr.innerHTML = '<span>⏹ Stop</span><span class="sub">Écoute instantanée (FR)…</span>';
-        setStatus('Écoute instantanée active (français)…', 'listening');
+        btnFr.innerHTML = '<span>⏹ Stop</span><span class="sub">Écoute (FR)…</span>';
+        setStatus('Écoute active (français)…', 'listening');
       }
     }
 
@@ -523,6 +553,7 @@
       currentDirection = dir;
       spokenWordCount = 0;
       currentSegmentIndex = -1;
+      processedFinalIndices.clear();
       if (restartTimeout) clearTimeout(restartTimeout);
       if (silenceFlushTimer) clearTimeout(silenceFlushTimer);
 
@@ -543,44 +574,53 @@
         for (let i = event.resultIndex; i < event.results.length; i++) {
           const result = event.results[i];
           const transcript = result[0].transcript.trim();
+          if (!transcript) continue;
 
           if (i !== currentSegmentIndex) {
             currentSegmentIndex = i;
             spokenWordCount = 0;
           }
 
-          if (!transcript) continue;
           const words = transcript.split(/\s+/);
           liveOriginal.textContent = transcript;
 
           if (result.isFinal) {
             if (silenceFlushTimer) clearTimeout(silenceFlushTimer);
+            if (processedFinalIndices.has(i)) continue;
+            processedFinalIndices.add(i);
+
             const remainingWords = words.slice(spokenWordCount);
-            if (remainingWords.length > 0) {
-              const chunk = remainingWords.join(' ');
-              spokenWordCount = words.length;
-              processTranslation(chunk, dir, true);
+            spokenWordCount = words.length;
+            const chunk = (remainingWords.length > 0 ? remainingWords.join(' ') : transcript).trim();
+            if (chunk && !isDuplicateChunk(dir, chunk)) {
+              chunkInfo.textContent = 'Phrase validée';
+              processTranslation(chunk, dir);
             }
           } else if (instantModeEl.checked) {
             const newWordsCount = words.length - spokenWordCount;
             if (newWordsCount >= minWords) {
               const chunkWords = words.slice(spokenWordCount, spokenWordCount + minWords);
               spokenWordCount += chunkWords.length;
-              const chunk = chunkWords.join(' ');
-              chunkInfo.textContent = 'Envoi instantané (' + chunkWords.length + ' mots)';
-              processTranslation(chunk, dir, false);
+              const chunk = chunkWords.join(' ').trim();
+              if (chunk && !isDuplicateChunk(dir, chunk)) {
+                chunkInfo.textContent = 'Paquet (' + chunkWords.length + ' mots)';
+                processTranslation(chunk, dir);
+              }
             }
 
             if (silenceFlushTimer) clearTimeout(silenceFlushTimer);
             silenceFlushTimer = setTimeout(() => {
+              if (processedFinalIndices.has(i)) return;
               const pendingWords = words.slice(spokenWordCount);
-              if (pendingWords.length >= 2) {
+              if (pendingWords.length >= 3) {
                 spokenWordCount = words.length;
-                const chunk = pendingWords.join(' ');
-                chunkInfo.textContent = 'Pause détectée';
-                processTranslation(chunk, dir, false);
+                const chunk = pendingWords.join(' ').trim();
+                if (chunk && !isDuplicateChunk(dir, chunk)) {
+                  chunkInfo.textContent = 'Pause détectée';
+                  processTranslation(chunk, dir);
+                }
               }
-            }, 1100);
+            }, 1400);
           }
         }
       };
@@ -602,12 +642,13 @@
               try {
                 spokenWordCount = 0;
                 currentSegmentIndex = -1;
+                processedFinalIndices.clear();
                 recognition.start();
               } catch (e) {
                 console.warn('Restart skipped:', e);
               }
             }
-          }, 120);
+          }, 250);
         } else {
           isListening = false;
           resetButtons();
@@ -645,24 +686,28 @@
       if (!text) return;
       input.value = '';
       liveOriginal.textContent = text;
-      await processTranslation(text, dir, true);
+      await processTranslation(text, dir);
     }
 
-    async function processTranslation(text, dir, isFinalChunk) {
+    async function processTranslation(text, dir) {
       const sourceLang = dir === 'es' ? 'es' : 'fr';
       const targetLang = dir === 'es' ? 'fr' : 'es';
       const speechLang = dir === 'es' ? 'fr-FR' : 'es-CO';
+      const cacheKey = dir + ':' + normalizeText(text);
 
       try {
-        const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${sourceLang}|${targetLang}`;
-        const res = await fetch(url);
-        const data = await res.json();
+        let translated = translationCache.get(cacheKey);
+        if (!translated) {
+          const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${sourceLang}|${targetLang}`;
+          const res = await fetch(url);
+          const data = await res.json();
 
-        let translated = '';
-        if (data && data.responseData && data.responseData.translatedText) {
-          translated = data.responseData.translatedText;
-        } else {
-          throw new Error('Réponse invalide');
+          if (data && data.responseData && data.responseData.translatedText) {
+            translated = data.responseData.translatedText.trim();
+            translationCache.set(cacheKey, translated);
+          } else {
+            throw new Error('Réponse invalide');
+          }
         }
 
         liveTranslated.textContent = translated;
@@ -672,7 +717,7 @@
         addHistoryItem(text, translated, dir, speechLang);
 
         if (autoSpeakEl.checked) {
-          speakText(translated, speechLang);
+          enqueueSpeech(translated, speechLang);
         }
       } catch (err) {
         console.error(err);
@@ -680,17 +725,41 @@
       }
     }
 
-    function speakText(text, lang) {
-      if (!('speechSynthesis' in window)) return;
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = lang;
+    function enqueueSpeech(text, lang) {
+      if (!('speechSynthesis' in window) || !text) return;
+      // Évite d'empiler exactement la même phrase en boucle
+      const lastQueued = speechQueue[speechQueue.length - 1];
+      if (lastQueued && lastQueued.text === text) return;
+      if (speechQueue.length > 4) {
+        speechQueue.shift();
+      }
+      speechQueue.push({ text, lang });
+      drainSpeechQueue();
+    }
+
+    function drainSpeechQueue() {
+      if (isSpeakingQueue || speechQueue.length === 0) return;
+      isSpeakingQueue = true;
+      const item = speechQueue.shift();
+
+      const utterance = new SpeechSynthesisUtterance(item.text);
+      utterance.lang = item.lang;
       utterance.rate = parseFloat(speechRateEl.value) || 1.15;
 
       const voices = window.speechSynthesis.getVoices();
-      const exactVoice = voices.find(v => v.lang.toLowerCase() === lang.toLowerCase());
-      const prefixVoice = voices.find(v => v.lang.toLowerCase().startsWith(lang.slice(0, 2).toLowerCase()));
+      const exactVoice = voices.find(v => v.lang.toLowerCase() === item.lang.toLowerCase());
+      const prefixVoice = voices.find(v => v.lang.toLowerCase().startsWith(item.lang.slice(0, 2).toLowerCase()));
       if (exactVoice) utterance.voice = exactVoice;
       else if (prefixVoice) utterance.voice = prefixVoice;
+
+      utterance.onend = () => {
+        isSpeakingQueue = false;
+        drainSpeechQueue();
+      };
+      utterance.onerror = () => {
+        isSpeakingQueue = false;
+        drainSpeechQueue();
+      };
 
       window.speechSynthesis.speak(utterance);
     }
@@ -698,12 +767,14 @@
     function replayLast() {
       unlockAudio();
       if (lastSpokenText) {
-        window.speechSynthesis.cancel();
-        speakText(lastSpokenText, lastSpokenLang);
+        stopSpeaking();
+        enqueueSpeech(lastSpokenText, lastSpokenLang);
       }
     }
 
     function stopSpeaking() {
+      speechQueue.length = 0;
+      isSpeakingQueue = false;
       if ('speechSynthesis' in window) {
         window.speechSynthesis.cancel();
       }
@@ -724,8 +795,8 @@
       replayBtn.textContent = '🔊 Écouter';
       replayBtn.onclick = () => {
         unlockAudio();
-        window.speechSynthesis.cancel();
-        speakText(trans, speechLang);
+        stopSpeaking();
+        enqueueSpeech(trans, speechLang);
       };
       meta.appendChild(replayBtn);
 
@@ -749,6 +820,7 @@
       liveOriginal.textContent = '…';
       liveTranslated.textContent = '…';
       chunkInfo.textContent = '';
+      recentChunks.clear();
     }
 
     document.getElementById('textInput').addEventListener('keydown', (e) => {
