@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>Traducteur Audio Instantané (ES-CO ↔ FR) — v4</title>
+  <title>Traducteur Audio Instantané (ES-CO ↔ FR) — v5</title>
   <style>
     :root {
       --bg: #0f172a;
@@ -211,10 +211,10 @@
     }
 
     .live-translated {
-      font-size: 1.3rem;
+      font-size: 1.35rem;
       font-weight: 700;
       color: #ffffff;
-      min-height: 28px;
+      min-height: 30px;
       border-top: 1px solid var(--border);
       padding-top: 8px;
     }
@@ -344,7 +344,7 @@
 
   <header>
     <h1>Traducteur Audio Instantané 🇨🇴 ↔ 🇫🇷</h1>
-    <p>v4 anti-boucle : déduplication stricte + file audio sans répétition.</p>
+    <p>v5 temps réel : traduit et lit dans tes oreilles <strong>pendant qu'il parle</strong>, sans boucle.</p>
   </header>
 
   <div id="browserNotice" class="notice"></div>
@@ -363,9 +363,9 @@
   <div id="statusBar" class="status-bar">
     <div><span class="dot"></span><span id="statusText">Prêt</span></div>
     <div class="toggles">
-      <label title="Traduit uniquement à la fin de chaque phrase ou après une vraie pause">
-        <input type="checkbox" id="instantMode">
-        Mode par paquets
+      <label title="Traduit chaque groupe de mots en direct sans attendre la fin de la phrase">
+        <input type="checkbox" id="instantMode" checked>
+        <strong>Temps réel</strong>
       </label>
       <label>
         <input type="checkbox" id="autoSpeak" checked>
@@ -378,17 +378,18 @@
     <div class="speed-group">
       <span>Réactivité :</span>
       <select id="chunkSize">
-        <option value="5">Très rapide (5 mots)</option>
-        <option value="7" selected>Équilibré (7 mots)</option>
-        <option value="10">Naturel (10 mots)</option>
+        <option value="3">Ultra rapide (tous les 3 mots)</option>
+        <option value="4" selected>Rapide (tous les 4 mots)</option>
+        <option value="6">Équilibré (tous les 6 mots)</option>
+        <option value="9">Naturel (tous les 9 mots)</option>
       </select>
     </div>
     <div class="speed-group">
       <span>Vitesse voix :</span>
       <select id="speechRate">
         <option value="1.0">Normale (1x)</option>
-        <option value="1.15" selected>Fluide (1.15x)</option>
-        <option value="1.3">Rapide (1.3x)</option>
+        <option value="1.2" selected>Fluide (1.2x)</option>
+        <option value="1.35">Rapide (1.35x)</option>
       </select>
     </div>
   </div>
@@ -429,14 +430,13 @@
     let lastSpokenLang = 'fr-FR';
     let restartTimeout = null;
 
-    // Anti-boucle & anti-doublon
-    let spokenWordCount = 0;
-    let currentSegmentIndex = -1;
+    // Verrou strict par segment pour éviter toute répétition (bug v3)
+    const sentWordCountByIndex = new Map();
+    const processedFinalIndices = new Set();
+    const recentChunks = new Map();
+    const translationCache = new Map();
     let silenceFlushTimer = null;
     let audioUnlocked = false;
-    const processedFinalIndices = new Set();
-    const recentChunks = new Map(); // normalizedText -> timestamp
-    const translationCache = new Map(); // dir + normalizedText -> translated
     let isSpeakingQueue = false;
     const speechQueue = [];
 
@@ -474,7 +474,7 @@
       if (!norm || norm.endsWith(':')) return true;
       const now = Date.now();
       const prevTime = recentChunks.get(norm);
-      if (prevTime && now - prevTime < 12000) {
+      if (prevTime && now - prevTime < 10000) {
         return true;
       }
       recentChunks.set(norm, now);
@@ -518,12 +518,12 @@
       resetButtons();
       if (dir === 'es') {
         btnEs.classList.add('listening');
-        btnEs.innerHTML = '<span>⏹ Stop</span><span class="sub">Écoute (ES)…</span>';
-        setStatus('Écoute active (espagnol de Colombie)…', 'listening');
+        btnEs.innerHTML = '<span>⏹ Stop</span><span class="sub">Temps réel (ES)…</span>';
+        setStatus('Écoute temps réel active (espagnol)…', 'listening');
       } else {
         btnFr.classList.add('listening');
-        btnFr.innerHTML = '<span>⏹ Stop</span><span class="sub">Écoute (FR)…</span>';
-        setStatus('Écoute active (français)…', 'listening');
+        btnFr.innerHTML = '<span>⏹ Stop</span><span class="sub">Temps réel (FR)…</span>';
+        setStatus('Écoute temps réel active (français)…', 'listening');
       }
     }
 
@@ -548,11 +548,23 @@
       startListening(dir);
     }
 
+    function sendChunkIfNew(dir, segIndex, words, startIdx, endIdx, reason) {
+      const slice = words.slice(startIdx, endIdx);
+      if (slice.length === 0) return false;
+      const chunk = slice.join(' ').trim();
+      if (!chunk) return false;
+      // On avance le curseur AVANT l'appel réseau pour ne jamais renvoyer les mêmes mots
+      sentWordCountByIndex.set(segIndex, endIdx);
+      if (isDuplicateChunk(dir, chunk)) return false;
+      chunkInfo.textContent = reason + ' (' + slice.length + ' mots)';
+      processTranslation(chunk, dir);
+      return true;
+    }
+
     function startListening(dir) {
       userStopped = false;
       currentDirection = dir;
-      spokenWordCount = 0;
-      currentSegmentIndex = -1;
+      sentWordCountByIndex.clear();
       processedFinalIndices.clear();
       if (restartTimeout) clearTimeout(restartTimeout);
       if (silenceFlushTimer) clearTimeout(silenceFlushTimer);
@@ -569,19 +581,15 @@
       };
 
       recognition.onresult = (event) => {
-        const minWords = parseInt(chunkSizeEl.value, 10) || 7;
+        const minWords = parseInt(chunkSizeEl.value, 10) || 4;
 
         for (let i = event.resultIndex; i < event.results.length; i++) {
           const result = event.results[i];
           const transcript = result[0].transcript.trim();
           if (!transcript) continue;
 
-          if (i !== currentSegmentIndex) {
-            currentSegmentIndex = i;
-            spokenWordCount = 0;
-          }
-
           const words = transcript.split(/\s+/);
+          const alreadySent = sentWordCountByIndex.get(i) || 0;
           liveOriginal.textContent = transcript;
 
           if (result.isFinal) {
@@ -589,38 +597,28 @@
             if (processedFinalIndices.has(i)) continue;
             processedFinalIndices.add(i);
 
-            const remainingWords = words.slice(spokenWordCount);
-            spokenWordCount = words.length;
-            const chunk = (remainingWords.length > 0 ? remainingWords.join(' ') : transcript).trim();
-            if (chunk && !isDuplicateChunk(dir, chunk)) {
-              chunkInfo.textContent = 'Phrase validée';
-              processTranslation(chunk, dir);
+            if (words.length > alreadySent) {
+              sendChunkIfNew(dir, i, words, alreadySent, words.length, 'Fin de phrase');
             }
           } else if (instantModeEl.checked) {
-            const newWordsCount = words.length - spokenWordCount;
-            if (newWordsCount >= minWords) {
-              const chunkWords = words.slice(spokenWordCount, spokenWordCount + minWords);
-              spokenWordCount += chunkWords.length;
-              const chunk = chunkWords.join(' ').trim();
-              if (chunk && !isDuplicateChunk(dir, chunk)) {
-                chunkInfo.textContent = 'Paquet (' + chunkWords.length + ' mots)';
-                processTranslation(chunk, dir);
-              }
+            const newWords = words.length - alreadySent;
+            // Envoie immédiatement chaque paquet de N mots dès qu'il est prononcé
+            if (newWords >= minWords) {
+              // On laisse le tout dernier mot en cours d'articulation pour plus de propreté
+              const sendUntil = (newWords > minWords) ? alreadySent + minWords : words.length;
+              sendChunkIfNew(dir, i, words, alreadySent, sendUntil, 'En direct');
             }
 
+            // Si l'orateur fait une courte pause (0,75s), on vide tout de suite le reste
             if (silenceFlushTimer) clearTimeout(silenceFlushTimer);
+            const targetIndex = i;
             silenceFlushTimer = setTimeout(() => {
-              if (processedFinalIndices.has(i)) return;
-              const pendingWords = words.slice(spokenWordCount);
-              if (pendingWords.length >= 3) {
-                spokenWordCount = words.length;
-                const chunk = pendingWords.join(' ').trim();
-                if (chunk && !isDuplicateChunk(dir, chunk)) {
-                  chunkInfo.textContent = 'Pause détectée';
-                  processTranslation(chunk, dir);
-                }
+              if (processedFinalIndices.has(targetIndex)) return;
+              const currentSent = sentWordCountByIndex.get(targetIndex) || 0;
+              if (words.length > currentSent) {
+                sendChunkIfNew(dir, targetIndex, words, currentSent, words.length, 'Pause rapide');
               }
-            }, 1400);
+            }, 750);
           }
         }
       };
@@ -640,15 +638,14 @@
           restartTimeout = setTimeout(() => {
             if (!userStopped) {
               try {
-                spokenWordCount = 0;
-                currentSegmentIndex = -1;
+                sentWordCountByIndex.clear();
                 processedFinalIndices.clear();
                 recognition.start();
               } catch (e) {
                 console.warn('Restart skipped:', e);
               }
             }
-          }, 250);
+          }, 200);
         } else {
           isListening = false;
           resetButtons();
@@ -727,10 +724,10 @@
 
     function enqueueSpeech(text, lang) {
       if (!('speechSynthesis' in window) || !text) return;
-      // Évite d'empiler exactement la même phrase en boucle
       const lastQueued = speechQueue[speechQueue.length - 1];
       if (lastQueued && lastQueued.text === text) return;
-      if (speechQueue.length > 4) {
+      // On garde la file courte pour rester en phase avec la personne qui parle
+      if (speechQueue.length > 3) {
         speechQueue.shift();
       }
       speechQueue.push({ text, lang });
@@ -744,7 +741,7 @@
 
       const utterance = new SpeechSynthesisUtterance(item.text);
       utterance.lang = item.lang;
-      utterance.rate = parseFloat(speechRateEl.value) || 1.15;
+      utterance.rate = parseFloat(speechRateEl.value) || 1.2;
 
       const voices = window.speechSynthesis.getVoices();
       const exactVoice = voices.find(v => v.lang.toLowerCase() === item.lang.toLowerCase());
